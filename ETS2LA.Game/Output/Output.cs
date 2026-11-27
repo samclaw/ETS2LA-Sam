@@ -26,6 +26,10 @@ public class GameOutput
     private bool MemoryAccessAvailable => legacyAccessor != null && modernAccessor != null;
     private bool IsReset = false;
 
+    // Tracks whether we mirrored acceleration into the legacy (SCSControls) block, so
+    // that we can zero it again as soon as acceleration is no longer being supplied.
+    private bool legacyAccelMirrored = false;
+
     // Legacy uses a virtual controller provided through the SCSControls plugin. This
     // system works the same as SteamInput for example.
 
@@ -190,6 +194,20 @@ public class GameOutput
         accessor.Write(offset, value);
     }
 
+    private void WriteLegacyAcceleration(MemoryMappedViewAccessor accessor, float value)
+    {
+        if (value > 0)
+        {
+            WriteFloat(accessor, legacyShmOffsets["aforward"], value);
+            WriteFloat(accessor, legacyShmOffsets["abackward"], 0);
+        }
+        else
+        {
+            WriteFloat(accessor, legacyShmOffsets["abackward"], -value);
+            WriteFloat(accessor, legacyShmOffsets["aforward"], 0);
+        }
+    }
+
     private void ProcessChannel(ControlChannel channel)
     {
         var boolType = channel.Properties.BooleanType;
@@ -298,11 +316,19 @@ public class GameOutput
                 }
                 else if (propName == "acceleration")
                 {
-                    if (GameSettings.Current.EnableModernOutputForPedals) 
+                    if (GameSettings.Current.EnableModernOutputForPedals)
                     {
+                        // Memory path: works while the game is tabbed out.
                         WriteFloat(modernAccessor, 13, weightedValue);
                         WriteBool(modernAccessor, 17, weightedValue != 0.0f);
                         WriteDouble(modernAccessor, 18, time);
+
+                        // Legacy mirror: while the game window is focused the game re-evaluates
+                        // its aforward/abackward input mixes from its devices every frame, which
+                        // overwrites the value the plugin wrote into memory. Feeding the same
+                        // value through the virtual controller keeps both paths in agreement.
+                        WriteLegacyAcceleration(legacyAccessor, weightedValue);
+                        legacyAccelMirrored = true;
                     }
                     else 
                     {
@@ -322,6 +348,14 @@ public class GameOutput
                 {
                     WriteFloat(legacyAccessor!, legacyShmOffsets[propName], weightedValue);
                 }
+            }
+
+            // If nobody is supplying acceleration this frame, make sure the legacy mirror
+            // doesn't keep holding the last throttle/brake value.
+            if (legacyAccelMirrored && !curFrameFloats.ContainsKey("acceleration"))
+            {
+                WriteLegacyAcceleration(legacyAccessor, 0f);
+                legacyAccelMirrored = false;
             }
 
             modernAccessor.Flush();
